@@ -1,6 +1,6 @@
 # ED Staffing Check
 
-A single-file prototype built for MGS 430 (AI Management Consulting), "Vibe Coding a Thing" assignment.
+A single-file prototype.
 
 An emergency department charge nurse enters the nurses on duty, patients at three acuity levels (ESI 1–2, ESI 3, ESI 4–5) and the average wait time. The tool returns a green / yellow / red staffing status, the weighted workload per nurse, how many more nurses would bring the workload to green, the reasons behind the rating, and a running shift log.
 
