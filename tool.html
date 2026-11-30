@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Security hardening from Part 3 review: the page may not load or send anything over the network -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>ED Staffing Check</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f8; margin: 0; padding: 24px; color: #222; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; }
+  .sub { margin: 0; color: #555; }
+  .card { background: #fff; border-radius: 10px; padding: 20px; margin-top: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  label { display: block; font-weight: bold; margin-top: 12px; }
+  input { width: 100%; padding: 8px; font-size: 16px; box-sizing: border-box; margin-top: 4px; border: 1px solid #bbb; border-radius: 6px; }
+  input.bad { border: 2px solid #c00; }
+  .buttons { margin-top: 16px; display: flex; gap: 8px; }
+  button { padding: 10px 18px; font-size: 16px; border: none; border-radius: 6px; cursor: pointer; }
+  .primary { background: #1f5fa8; color: #fff; }
+  .secondary { background: #e3e7ec; color: #222; }
+  .status { font-size: 28px; font-weight: bold; padding: 12px; border-radius: 8px; text-align: center; }
+  .green { background: #d8f3dc; color: #1b5e20; }
+  .yellow { background: #fff3bf; color: #7a5c00; }
+  .red { background: #ffd6d6; color: #8b0000; }
+  .neutral { background: #eceff3; color: #333; font-size: 20px; }
+  .nums { display: flex; gap: 16px; margin-top: 12px; }
+  .nums div { flex: 1; background: #f7f9fb; border-radius: 8px; padding: 10px; }
+  .nums b { display: block; font-size: 24px; }
+  .badge { padding: 2px 8px; border-radius: 10px; font-weight: bold; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border-bottom: 1px solid #ddd; padding: 6px; text-align: left; }
+  .counts { color: #555; }
+  .note { font-size: 13px; color: #666; margin-top: 16px; }
+  .tablewrap { overflow-x: auto; }
+  @media (max-width: 560px) { body { padding: 12px; } .card { padding: 14px; } .grid { grid-template-columns: 1fr; } .nums { flex-direction: column; } th, td { padding: 5px 4px; font-size: 14px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ED Staffing Check</h1>
+  <p class="sub">Enter the current numbers to check whether the emergency department is safely staffed.</p>
+
+  <form class="card" id="form" novalidate>
+    <div class="grid">
+      <label>Nurses on duty <input id="nurses" type="number" min="1" max="100" step="1" inputmode="numeric"></label>
+      <label>Average wait time (minutes) <input id="wait" type="number" min="0" max="1440" step="1" inputmode="numeric"></label>
+      <label>Critical patients (ESI 1–2) <input id="crit" type="number" min="0" max="300" step="1" inputmode="numeric"></label>
+      <label>Urgent patients (ESI 3) <input id="urg" type="number" min="0" max="300" step="1" inputmode="numeric"></label>
+      <label>Non-urgent patients (ESI 4–5) <input id="non" type="number" min="0" max="300" step="1" inputmode="numeric"></label>
+    </div>
+    <div class="buttons">
+      <button type="submit" class="primary">Check Staffing</button>
+    </div>
+  </form>
+
+  <div class="card" id="result" hidden aria-live="polite"></div>
+
+  <div class="card">
+    <h3 style="margin:0">Shift Log</h3>
+    <p class="counts" id="counts">No checks yet this shift.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Time</th><th>Nurses</th><th>Patients</th><th>Load / Nurse</th><th>Wait</th><th>Status</th></tr></thead>
+      <tbody id="log"></tbody>
+    </table></div>
+    <div class="buttons"><button type="button" class="secondary" id="clear">Clear Log</button></div>
+    <p class="note">Weights (critical = 2, urgent = 1, non-urgent = 0.5) and thresholds (green: load ≤ 4 and wait &lt; 30 min; yellow: load ≤ 5 and wait ≤ 60 min) are example values for this prototype, not a clinical staffing standard. The log is kept only while this page is open.</p>
+  </div>
+</div>
+
+<script>
+var FIELDS = [
+  { id: 'nurses', name: 'Nurses on duty', min: 1, max: 100 },
+  { id: 'wait', name: 'Average wait time', min: 0, max: 1440 },
+  { id: 'crit', name: 'Critical patients', min: 0, max: 300 },
+  { id: 'urg', name: 'Urgent patients', min: 0, max: 300 },
+  { id: 'non', name: 'Non-urgent patients', min: 0, max: 300 }
+];
+var shiftLog = []; // in memory only
+
+// Returns {values} if every field is a whole number at or above its minimum, otherwise {errors}
+function readInputs() {
+  var values = {}, errors = [];
+  FIELDS.forEach(function (f) {
+    var el = document.getElementById(f.id);
+    var raw = el.value.trim();
+    var n = Number(raw);
+    var bad = '';
+    if (el.validity && el.validity.badInput) bad = f.name + ' must be a number.';
+    else if (raw === '') bad = f.name + ' is required.';
+    else if (/^-/.test(raw)) bad = f.name + ' cannot be negative.';
+    else if (!/^\d+$/.test(raw)) bad = f.name + ' must be a whole number using digits only.'; // blocks 4.5, -3, 1e1
+    else if (n < f.min) bad = f.name + ' must be at least ' + f.min + '.';
+    else if (n > f.max) bad = f.name + ' looks too high (max ' + f.max + '). Check for a typo.';
+    el.classList.toggle('bad', !!bad);
+    if (bad) errors.push(bad); else values[f.id] = n;
+  });
+  return errors.length ? { errors: errors } : { values: values };
+}
+
+// Pure calculation, kept separate from the page so it can be tested
+function assess(v) {
+  var workload = v.crit * 2 + v.urg * 1 + v.non * 0.5;
+  var load = workload / v.nurses;
+  var status = 'red';
+  if (load <= 4 && v.wait < 30) status = 'green';
+  else if (load <= 5 && v.wait <= 60) status = 'yellow';
+  var needed = Math.max(0, Math.ceil(workload / 4) - v.nurses);
+
+  var reasons = [];
+  reasons.push('Weighted workload is ' + workload + ' units (' + v.crit + ' critical x2, ' + v.urg + ' urgent x1, ' + v.non + ' non-urgent x0.5).');
+  if (load <= 4) reasons.push('Workload per nurse ' + load.toFixed(2) + ' is within the green limit (4 or less).');
+  else if (load <= 5) reasons.push('Workload per nurse ' + load.toFixed(2) + ' is above 4, so it cannot be green (yellow limit is 5).');
+  else reasons.push('Workload per nurse ' + load.toFixed(2) + ' is above 5, which is red.');
+  if (v.wait < 30) reasons.push('Wait time of ' + v.wait + ' min is under 30, within green.');
+  else if (v.wait <= 60) reasons.push('Wait time of ' + v.wait + ' min is 30 or more, so it cannot be green (yellow limit is 60).');
+  else reasons.push('Wait time of ' + v.wait + ' min is over 60, which is red.');
+  if (needed === 0 && status !== 'green') reasons.push('Nurse count already meets the green workload limit; the wait time is what is holding the rating down.');
+  return { workload: workload, load: load, status: status, needed: needed, reasons: reasons };
+}
+
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function showErrors(errors) {
+  var r = document.getElementById('result');
+  r.replaceChildren(el('div', 'status neutral', 'Check the highlighted fields'));
+  var ul = el('ul');
+  errors.forEach(function (msg) { ul.appendChild(el('li', '', msg)); });
+  r.appendChild(ul);
+  r.hidden = false;
+}
+
+function showResult(a) {
+  var r = document.getElementById('result');
+  r.replaceChildren(el('div', 'status ' + a.status, a.status.toUpperCase()));
+  var nums = el('div', 'nums');
+  var d1 = el('div'); d1.appendChild(el('b', '', a.load.toFixed(2))); d1.appendChild(document.createTextNode('workload per nurse'));
+  var d2 = el('div'); d2.appendChild(el('b', '', String(a.needed))); d2.appendChild(document.createTextNode('more nurses needed to bring workload to green'));
+  nums.appendChild(d1); nums.appendChild(d2);
+  r.appendChild(nums);
+  r.appendChild(el('p', '', 'Why:'));
+  var ul = el('ul');
+  a.reasons.forEach(function (msg) { ul.appendChild(el('li', '', msg)); });
+  r.appendChild(ul);
+  r.hidden = false;
+}
+
+function renderLog() {
+  var body = document.getElementById('log');
+  body.replaceChildren();
+  for (var i = shiftLog.length - 1; i >= 0; i--) { // newest first
+    var e = shiftLog[i];
+    var tr = el('tr');
+    [e.time, e.nurses, e.patients, e.load, e.wait + ' min'].forEach(function (t) { tr.appendChild(el('td', '', String(t))); });
+    var td = el('td'); td.appendChild(el('span', 'badge ' + e.status, e.status.toUpperCase())); tr.appendChild(td);
+    body.appendChild(tr);
+  }
+  var c = { green: 0, yellow: 0, red: 0 };
+  shiftLog.forEach(function (e) { c[e.status]++; });
+  document.getElementById('counts').textContent = shiftLog.length
+    ? shiftLog.length + ' check(s) this shift: ' + c.green + ' green, ' + c.yellow + ' yellow, ' + c.red + ' red.'
+    : 'No checks yet this shift.';
+}
+
+document.getElementById('form').addEventListener('submit', function (ev) {
+  ev.preventDefault(); // Enter key or button both land here
+  var input = readInputs();
+  if (input.errors) { showErrors(input.errors); return; } // invalid checks are never logged
+  var v = input.values;
+  var a = assess(v);
+  showResult(a);
+  shiftLog.push({
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    nurses: v.nurses, patients: v.crit + v.urg + v.non,
+    load: a.load.toFixed(2), wait: v.wait, status: a.status
+  });
+  renderLog();
+});
+
+document.getElementById('clear').addEventListener('click', function () {
+  if (shiftLog.length && !window.confirm('Clear all ' + shiftLog.length + ' log entries?')) return;
+  shiftLog = [];
+  renderLog();
+});
+</script>
+</body>
+</html>
